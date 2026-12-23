@@ -36,6 +36,12 @@
 #define ID_BTN_MOUSE_STOP     2005
 #define ID_STATIC_MOUSE_HOTKEY 2006
 
+// 自定义消息：键盘线程结束后通知界面线程
+#define WM_APP_KEYBOARD_DONE (WM_APP + 1)
+// 自定义消息：低级键盘钩子检测到开关键，切换开始/停止
+#define WM_APP_TOGGLE_KEYBOARD (WM_APP + 2)
+#define WM_APP_TOGGLE_MOUSE    (WM_APP + 3)
+
 // 按键项结构
 typedef struct KeyItem {
     char szKey[64];
@@ -49,10 +55,14 @@ HWND     g_hListBox = NULL;
 HWND     g_hMainWnd = NULL;
 HANDLE   g_hThread = NULL;
 volatile BOOL g_bRunning = FALSE;
+volatile DWORD g_dwInjectHotKeyTick = 0;  // 最近一次模拟发送开关键的时间
 BOOL     g_bLoopForever = FALSE;
 char     g_szConfigPath[MAX_PATH];
 UINT     g_uHotKey = VK_F6;           // 键盘默认 F6
 char     g_szHotKeyName[32];
+HHOOK    g_hKeyboardHook = NULL;      // 低级键盘钩子（监听开关键）
+BOOL     g_bKeyHotKeyDown = FALSE;    // 开关键是否已按下（防长按重复触发）
+BOOL     g_bMouseHotKeyDown = FALSE;
 
 // 鼠标连点相关
 volatile BOOL g_bMouseRunning = FALSE;
@@ -86,6 +96,7 @@ void    NotifyFlashStart();
 void    NotifyFlashStop();
 void    RegisterHotKeyCtrl();
 void    UnregisterHotKeyCtrl();
+LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
 DWORD WINAPI ThreadProc(LPVOID);
 void    SendCombinedKey(const char* keySeq);
 void    GetKeyNameByVK(UINT vk, char* out);
@@ -141,6 +152,18 @@ void GetKeyNameByVK(UINT vk, char* out) {
     else if (vk == VK_RIGHT) strcpy(out, "Right");
     else if (vk == VK_UP) strcpy(out, "Up");
     else if (vk == VK_DOWN) strcpy(out, "Down");
+    else if (vk == VK_INSERT) strcpy(out, "Insert");
+    else if (vk == VK_DELETE) strcpy(out, "Delete");
+    else if (vk == VK_HOME) strcpy(out, "Home");
+    else if (vk == VK_END) strcpy(out, "End");
+    else if (vk == VK_PRIOR) strcpy(out, "PageUp");
+    else if (vk == VK_NEXT) strcpy(out, "PageDown");
+    else if (vk == VK_SNAPSHOT) strcpy(out, "PrintScreen");
+    else if (vk == VK_PAUSE) strcpy(out, "Pause");
+    else if (vk == VK_RCONTROL) strcpy(out, "RCtrl");
+    else if (vk == VK_RMENU) strcpy(out, "RAlt");
+    else if (vk == VK_RSHIFT) strcpy(out, "RShift");
+    else if (vk == VK_RWIN) strcpy(out, "RWin");
     else if (vk == VK_APPS) strcpy(out, "Menu");
     else if (vk == VK_NUMLOCK) strcpy(out, "NumLock");
     else if (vk == VK_SCROLL) strcpy(out, "ScrollLock");
@@ -187,6 +210,39 @@ UINT ParseHotkeyFromString(const char* str) {
     if (stricmp(str, "Right") == 0) return VK_RIGHT;
     if (stricmp(str, "Up") == 0) return VK_UP;
     if (stricmp(str, "Down") == 0) return VK_DOWN;
+    if (strcmp(str, "左") == 0) return VK_LEFT;
+    if (strcmp(str, "右") == 0) return VK_RIGHT;
+    if (strcmp(str, "上") == 0) return VK_UP;
+    if (strcmp(str, "下") == 0) return VK_DOWN;
+    if (stricmp(str, "Delete") == 0) return VK_DELETE;
+    if (stricmp(str, "Insert") == 0) return VK_INSERT;
+    if (stricmp(str, "Home") == 0) return VK_HOME;
+    if (stricmp(str, "End") == 0) return VK_END;
+    if (stricmp(str, "PageUp") == 0) return VK_PRIOR;
+    if (stricmp(str, "PageDown") == 0) return VK_NEXT;
+    if (stricmp(str, "PrintScreen") == 0) return VK_SNAPSHOT;
+    if (stricmp(str, "Pause") == 0) return VK_PAUSE;
+    if (stricmp(str, "NumLock") == 0) return VK_NUMLOCK;
+    if (stricmp(str, "ScrollLock") == 0) return VK_SCROLL;
+    if (stricmp(str, "Num0") == 0) return VK_NUMPAD0;
+    if (stricmp(str, "Num1") == 0) return VK_NUMPAD1;
+    if (stricmp(str, "Num2") == 0) return VK_NUMPAD2;
+    if (stricmp(str, "Num3") == 0) return VK_NUMPAD3;
+    if (stricmp(str, "Num4") == 0) return VK_NUMPAD4;
+    if (stricmp(str, "Num5") == 0) return VK_NUMPAD5;
+    if (stricmp(str, "Num6") == 0) return VK_NUMPAD6;
+    if (stricmp(str, "Num7") == 0) return VK_NUMPAD7;
+    if (stricmp(str, "Num8") == 0) return VK_NUMPAD8;
+    if (stricmp(str, "Num9") == 0) return VK_NUMPAD9;
+    if (stricmp(str, "NumDel") == 0) return VK_DECIMAL;
+    if (stricmp(str, "NumDiv") == 0) return VK_DIVIDE;
+    if (stricmp(str, "NumMul") == 0) return VK_MULTIPLY;
+    if (stricmp(str, "NumSub") == 0) return VK_SUBTRACT;
+    if (stricmp(str, "NumAdd") == 0) return VK_ADD;
+    if (stricmp(str, "RCtrl") == 0) return VK_RCONTROL;
+    if (stricmp(str, "RAlt") == 0) return VK_RMENU;
+    if (stricmp(str, "RShift") == 0) return VK_RSHIFT;
+    if (stricmp(str, "RWin") == 0) return VK_RWIN;
     if (stricmp(str, "Menu") == 0) return VK_APPS;
     if (strcmp(str, "`") == 0) return 0xC0;
     if (strcmp(str, "\\") == 0) return 0xDC;
@@ -267,6 +323,15 @@ void SaveDefaultConfig() {
 
 // 加载配置（键盘 + 鼠标）
 void LoadConfig() {
+    // 运行中重新加载会释放按键链表，先停掉线程避免访问已释放内存
+    if (g_bRunning) {
+        OnStop();
+        if (g_hThread) {
+            WaitForSingleObject(g_hThread, 2000);
+            CloseHandle(g_hThread);
+            g_hThread = NULL;
+        }
+    }
     FreeKeyList();
     FILE* f = fopen(g_szConfigPath, "r");
     if (!f) {
@@ -353,8 +418,42 @@ void LoadConfig() {
 }
 
 void EditConfigFile() { ShellExecute(NULL, "open", "notepad.exe", g_szConfigPath, NULL, SW_SHOWNORMAL); }
-void RegisterHotKeyCtrl() { UnregisterHotKeyCtrl(); if (g_hMainWnd) RegisterHotKey(g_hMainWnd, 1, 0, g_uHotKey); }
+void RegisterHotKeyCtrl() {
+    UnregisterHotKeyCtrl();
+    if (g_hMainWnd) RegisterHotKey(g_hMainWnd, 1, 0, g_uHotKey);
+}
 void UnregisterHotKeyCtrl() { if (g_hMainWnd) UnregisterHotKey(g_hMainWnd, 1); }
+
+// 低级键盘钩子：直接监听物理按键，不依赖 RegisterHotKey。
+// 游戏/网页抢占键盘时 RegisterHotKey 可能收不到，这里用 LLKHF_INJECTED 过滤掉程序自己模拟的按键。
+LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION) {
+        KBDLLHOOKSTRUCT* p = (KBDLLHOOKSTRUCT*)lParam;
+        if ((p->flags & LLKHF_INJECTED) == 0) {
+            BOOL bDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+            BOOL bUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+            if (p->vkCode == g_uHotKey) {
+                if (bDown && !g_bKeyHotKeyDown) {
+                    g_bKeyHotKeyDown = TRUE;
+                    if (g_hMainWnd) PostMessage(g_hMainWnd, WM_APP_TOGGLE_KEYBOARD, 0, 0);
+                } else if (bUp) {
+                    g_bKeyHotKeyDown = FALSE;
+                }
+                return 1;  // 吞掉开关键，避免传到游戏里
+            }
+            if (p->vkCode == g_uMouseHotKey) {
+                if (bDown && !g_bMouseHotKeyDown) {
+                    g_bMouseHotKeyDown = TRUE;
+                    if (g_hMainWnd) PostMessage(g_hMainWnd, WM_APP_TOGGLE_MOUSE, 0, 0);
+                } else if (bUp) {
+                    g_bMouseHotKeyDown = FALSE;
+                }
+                return 1;
+            }
+        }
+    }
+    return CallNextHookEx(g_hKeyboardHook, nCode, wParam, lParam);
+}
 
 void RefreshListBox() {
     SendMessage(g_hListBox, LB_RESETCONTENT, 0, 0);
@@ -379,10 +478,46 @@ void FreeKeyList() {
 
 WORD GetScanCode(WORD vk) { return MapVirtualKey(vk, 0); }
 
+// 判断是否为扩展键（方向键、编辑键区、右 Ctrl/Alt 等，需要 0xE0 前缀）
+BOOL IsExtendedKey(WORD vk) {
+    switch (vk) {
+        case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN:
+        case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END:
+        case VK_PRIOR: case VK_NEXT:
+        case VK_DIVIDE: case VK_NUMLOCK:
+        case VK_RCONTROL: case VK_RMENU:
+        case VK_LWIN: case VK_RWIN: case VK_APPS:
+        case VK_SNAPSHOT:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+// 填充键盘事件：同时写入虚拟键码和扫描码，扩展键带 KEYEVENTF_EXTENDEDKEY
+void FillKeyEvent(INPUT* ip, WORD vk, BOOL bUp) {
+    ip->type = INPUT_KEYBOARD;
+    ip->ki.wVk = vk;
+    ip->ki.wScan = GetScanCode(vk);
+    ip->ki.dwFlags = 0;
+    if (IsExtendedKey(vk)) ip->ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    if (bUp) ip->ki.dwFlags |= KEYEVENTF_KEYUP;
+}
+
+// 按下后保持一段时间再弹起，网页游戏/按帧轮询的游戏才能检测到按键
+#define KEY_HOLD_MS 40
+
+void TapKey(WORD vk) {
+    INPUT ip;
+    FillKeyEvent(&ip, vk, FALSE);
+    SendInput(1, &ip, sizeof(INPUT));
+    Sleep(KEY_HOLD_MS);
+    FillKeyEvent(&ip, vk, TRUE);
+    SendInput(1, &ip, sizeof(INPUT));
+}
+
 // 发送组合键（支持完整键盘，包括 ` 和 \）
 void SendCombinedKey(const char* keySeq) {
-    INPUT inputs[4] = {0};
-    int nInputs = 0;
     BOOL bCtrl = FALSE, bAlt = FALSE, bShift = FALSE, bWin = FALSE;
     char mainKey[16] = {0};
     const char* p = keySeq;
@@ -398,30 +533,10 @@ void SendCombinedKey(const char* keySeq) {
 
     // 无主键 -> 单独发送修饰键
     if (strlen(mainKey) == 0) {
-        if (bCtrl) {
-            INPUT ip[2] = {0};
-            ip[0].type = INPUT_KEYBOARD; ip[0].ki.wVk = VK_CONTROL; ip[0].ki.wScan = GetScanCode(VK_CONTROL);
-            ip[1].type = INPUT_KEYBOARD; ip[1].ki.wVk = VK_CONTROL; ip[1].ki.wScan = GetScanCode(VK_CONTROL); ip[1].ki.dwFlags = KEYEVENTF_KEYUP;
-            SendInput(2, ip, sizeof(INPUT));
-        }
-        if (bAlt) {
-            INPUT ip[2] = {0};
-            ip[0].type = INPUT_KEYBOARD; ip[0].ki.wVk = VK_MENU; ip[0].ki.wScan = GetScanCode(VK_MENU);
-            ip[1].type = INPUT_KEYBOARD; ip[1].ki.wVk = VK_MENU; ip[1].ki.wScan = GetScanCode(VK_MENU); ip[1].ki.dwFlags = KEYEVENTF_KEYUP;
-            SendInput(2, ip, sizeof(INPUT));
-        }
-        if (bShift) {
-            INPUT ip[2] = {0};
-            ip[0].type = INPUT_KEYBOARD; ip[0].ki.wVk = VK_SHIFT; ip[0].ki.wScan = GetScanCode(VK_SHIFT);
-            ip[1].type = INPUT_KEYBOARD; ip[1].ki.wVk = VK_SHIFT; ip[1].ki.wScan = GetScanCode(VK_SHIFT); ip[1].ki.dwFlags = KEYEVENTF_KEYUP;
-            SendInput(2, ip, sizeof(INPUT));
-        }
-        if (bWin) {
-            INPUT ip[2] = {0};
-            ip[0].type = INPUT_KEYBOARD; ip[0].ki.wVk = VK_LWIN; ip[0].ki.wScan = GetScanCode(VK_LWIN);
-            ip[1].type = INPUT_KEYBOARD; ip[1].ki.wVk = VK_LWIN; ip[1].ki.wScan = GetScanCode(VK_LWIN); ip[1].ki.dwFlags = KEYEVENTF_KEYUP;
-            SendInput(2, ip, sizeof(INPUT));
-        }
+        if (bCtrl) TapKey(VK_CONTROL);
+        if (bAlt)  TapKey(VK_MENU);
+        if (bShift) TapKey(VK_SHIFT);
+        if (bWin)  TapKey(VK_LWIN);
         return;
     }
 
@@ -434,6 +549,9 @@ void SendCombinedKey(const char* keySeq) {
             vk = 0xC0;
         } else if (c == '\\') {
             vk = 0xDC;
+        } else if (isalpha((unsigned char)c)) {
+            // 字母键直接用大写虚拟键码；VkKeyScanA 会把大写字母判定为需要 Shift，导致每次按键都按一下 Shift
+            vk = (WORD)toupper((unsigned char)c);
         } else if (isprint((unsigned char)c)) {
             // 用 VkKeyScanA 转换任意可打印字符（[ ] ; ' , . / 等符号都能识别），
             // 返回值低位是虚拟键码，高位表示是否需要按修饰键
@@ -458,16 +576,11 @@ void SendCombinedKey(const char* keySeq) {
         else if (strcmp(mainKey, "Shift") == 0) vk = VK_SHIFT;
         else if (strcmp(mainKey, "Win") == 0) vk = VK_LWIN;
         else if (strcmp(mainKey, "CapsLock") == 0) vk = VK_CAPITAL;
-        else if (strcmp(mainKey, "Left") == 0) vk = VK_LEFT;
-        else if (strcmp(mainKey, "Right") == 0) vk = VK_RIGHT;
-        else if (strcmp(mainKey, "Up") == 0) vk = VK_UP;
-        else if (strcmp(mainKey, "Down") == 0) vk = VK_DOWN;
-        else if (stricmp(mainKey, "Menu") == 0) {
-            // 菜单键单独处理：使用 keybd_event 更可靠
-            keybd_event(VK_APPS, 0, 0, 0);
-            keybd_event(VK_APPS, 0, KEYEVENTF_KEYUP, 0);
-            return;
-        }
+        else if (stricmp(mainKey, "Left") == 0 || strcmp(mainKey, "左") == 0) vk = VK_LEFT;
+        else if (stricmp(mainKey, "Right") == 0 || strcmp(mainKey, "右") == 0) vk = VK_RIGHT;
+        else if (stricmp(mainKey, "Up") == 0 || strcmp(mainKey, "上") == 0) vk = VK_UP;
+        else if (stricmp(mainKey, "Down") == 0 || strcmp(mainKey, "下") == 0) vk = VK_DOWN;
+        else if (stricmp(mainKey, "Menu") == 0) vk = VK_APPS;
         else if (strcmp(mainKey, "Delete") == 0) vk = VK_DELETE;
         else if (strcmp(mainKey, "Insert") == 0) vk = VK_INSERT;
         else if (strcmp(mainKey, "Home") == 0) vk = VK_HOME;
@@ -505,32 +618,34 @@ void SendCombinedKey(const char* keySeq) {
 
     if (vk == 0) return;
 
-    WORD scan = GetScanCode(vk);
-    // 按下修饰键
-    if (bCtrl) { inputs[nInputs].type = INPUT_KEYBOARD; inputs[nInputs].ki.wVk = VK_CONTROL; inputs[nInputs].ki.wScan = GetScanCode(VK_CONTROL); nInputs++; }
-    if (bAlt)  { inputs[nInputs].type = INPUT_KEYBOARD; inputs[nInputs].ki.wVk = VK_MENU; inputs[nInputs].ki.wScan = GetScanCode(VK_MENU); nInputs++; }
-    if (bShift){ inputs[nInputs].type = INPUT_KEYBOARD; inputs[nInputs].ki.wVk = VK_SHIFT; inputs[nInputs].ki.wScan = GetScanCode(VK_SHIFT); nInputs++; }
-    if (bWin)  { inputs[nInputs].type = INPUT_KEYBOARD; inputs[nInputs].ki.wVk = VK_LWIN; inputs[nInputs].ki.wScan = GetScanCode(VK_LWIN); nInputs++; }
+    // 如果正在模拟的键正好是开关键，记录时间，避免自己触发的热键反复开始/停止
+    if (!bCtrl && !bAlt && !bShift && !bWin &&
+        (vk == (WORD)g_uHotKey || vk == (WORD)g_uMouseHotKey)) {
+        g_dwInjectHotKeyTick = GetTickCount();
+    }
 
-    // 按下主键（使用扫描码）
-    inputs[nInputs].type = INPUT_KEYBOARD;
-    inputs[nInputs].ki.wScan = scan;
-    inputs[nInputs].ki.dwFlags = KEYEVENTF_SCANCODE;
-    nInputs++;
+    // 按下：修饰键 + 主键（同时带虚拟键码和扫描码，扩展键带 E0 标志）
+    INPUT downs[8] = {0};
+    int nDown = 0;
+    if (bCtrl)  FillKeyEvent(&downs[nDown++], VK_CONTROL, FALSE);
+    if (bAlt)   FillKeyEvent(&downs[nDown++], VK_MENU, FALSE);
+    if (bShift) FillKeyEvent(&downs[nDown++], VK_SHIFT, FALSE);
+    if (bWin)   FillKeyEvent(&downs[nDown++], VK_LWIN, FALSE);
+    FillKeyEvent(&downs[nDown++], vk, FALSE);
+    SendInput(nDown, downs, sizeof(INPUT));
 
-    // 弹起主键
-    inputs[nInputs].type = INPUT_KEYBOARD;
-    inputs[nInputs].ki.wScan = scan;
-    inputs[nInputs].ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
-    nInputs++;
+    // 保持一段时间再弹起，否则网页游戏/按帧轮询的游戏会检测不到按键
+    Sleep(KEY_HOLD_MS);
 
-    // 弹起修饰键（逆序）
-    if (bWin)  { inputs[nInputs].type = INPUT_KEYBOARD; inputs[nInputs].ki.wVk = VK_LWIN; inputs[nInputs].ki.wScan = GetScanCode(VK_LWIN); inputs[nInputs].ki.dwFlags = KEYEVENTF_KEYUP; nInputs++; }
-    if (bShift){ inputs[nInputs].type = INPUT_KEYBOARD; inputs[nInputs].ki.wVk = VK_SHIFT; inputs[nInputs].ki.wScan = GetScanCode(VK_SHIFT); inputs[nInputs].ki.dwFlags = KEYEVENTF_KEYUP; nInputs++; }
-    if (bAlt)  { inputs[nInputs].type = INPUT_KEYBOARD; inputs[nInputs].ki.wVk = VK_MENU; inputs[nInputs].ki.wScan = GetScanCode(VK_MENU); inputs[nInputs].ki.dwFlags = KEYEVENTF_KEYUP; nInputs++; }
-    if (bCtrl) { inputs[nInputs].type = INPUT_KEYBOARD; inputs[nInputs].ki.wVk = VK_CONTROL; inputs[nInputs].ki.wScan = GetScanCode(VK_CONTROL); inputs[nInputs].ki.dwFlags = KEYEVENTF_KEYUP; nInputs++; }
-
-    SendInput(nInputs, inputs, sizeof(INPUT));
+    // 弹起：主键 + 修饰键（逆序）
+    INPUT ups[8] = {0};
+    int nUp = 0;
+    FillKeyEvent(&ups[nUp++], vk, TRUE);
+    if (bWin)   FillKeyEvent(&ups[nUp++], VK_LWIN, TRUE);
+    if (bShift) FillKeyEvent(&ups[nUp++], VK_SHIFT, TRUE);
+    if (bAlt)   FillKeyEvent(&ups[nUp++], VK_MENU, TRUE);
+    if (bCtrl)  FillKeyEvent(&ups[nUp++], VK_CONTROL, TRUE);
+    SendInput(nUp, ups, sizeof(INPUT));
 }
 
 // 声音提示（使用系统内置音效，受 NotifySound 开关控制）
@@ -574,14 +689,14 @@ DWORD WINAPI ThreadProc(LPVOID lpParam) {
         if (!g_bLoopForever) break;
     }
     g_bRunning = FALSE;
-    g_hThread = NULL;
-    EnableWindow(GetDlgItem(g_hMainWnd, ID_BTN_START), TRUE);
-    EnableWindow(GetDlgItem(g_hMainWnd, ID_BTN_STOP), FALSE);
+    // 通知界面线程回收句柄并恢复按钮；不要在工作线程里直接操作窗口，
+    // 否则会和界面线程互相等待，导致按热键停止时界面卡住、重复按键还会重新开始
+    if (g_hMainWnd) PostMessage(g_hMainWnd, WM_APP_KEYBOARD_DONE, 0, 0);
     return 0;
 }
 
 void OnStart() {
-    if (g_bRunning || !g_pHead) return;
+    if (g_bRunning || g_hThread || !g_pHead) return;
     g_bLoopForever = (IsDlgButtonChecked(g_hMainWnd, ID_CHK_LOOP) == BST_CHECKED);
     g_bRunning = TRUE;
     EnableWindow(GetDlgItem(g_hMainWnd, ID_BTN_START), FALSE);
@@ -589,6 +704,11 @@ void OnStart() {
     NotifySound(MB_ICONINFORMATION);
     NotifyFlashStart();
     g_hThread = CreateThread(NULL, 0, ThreadProc, NULL, 0, NULL);
+    if (!g_hThread) {
+        g_bRunning = FALSE;
+        EnableWindow(GetDlgItem(g_hMainWnd, ID_BTN_START), TRUE);
+        EnableWindow(GetDlgItem(g_hMainWnd, ID_BTN_STOP), FALSE);
+    }
 }
 
 void OnStop() {
@@ -596,12 +716,7 @@ void OnStop() {
     g_bRunning = FALSE;
     NotifySound(MB_OK);
     NotifyFlashStop();
-    if (g_hThread) {
-        WaitForSingleObject(g_hThread, 1000);
-        CloseHandle(g_hThread);
-        g_hThread = NULL;
-    }
-    EnableWindow(GetDlgItem(g_hMainWnd, ID_BTN_START), TRUE);
+    // 不在界面线程里等待线程退出，避免界面卡顿；线程结束后会发 WM_APP_KEYBOARD_DONE 回来恢复按钮
     EnableWindow(GetDlgItem(g_hMainWnd, ID_BTN_STOP), FALSE);
 }
 
@@ -648,6 +763,23 @@ void OnMouseStop() {
     }
     EnableWindow(g_hBtnMouseStart, TRUE);
     EnableWindow(g_hBtnMouseStop, FALSE);
+}
+
+// 防抖：钩子和 RegisterHotKey 可能同时收到同一次按键，避免切换两次
+volatile DWORD g_dwLastToggleTick = 0;
+
+void ToggleKeyboard() {
+    DWORD now = GetTickCount();
+    if (now - g_dwLastToggleTick < 150) return;
+    g_dwLastToggleTick = now;
+    if (g_bRunning) OnStop(); else OnStart();
+}
+
+void ToggleMouse() {
+    DWORD now = GetTickCount();
+    if (now - g_dwLastToggleTick < 150) return;
+    g_dwLastToggleTick = now;
+    if (g_bMouseRunning) OnMouseStop(); else OnMouseStart();
 }
 
 // 主窗口过程
@@ -721,9 +853,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             CreateWindow("STATIC", "by 老坑同志",  WS_CHILD | WS_VISIBLE | SS_CENTER,
                         200, 360, 200, 20, hwnd, (HMENU)ID_STATIC_SIGNATURE, GetModuleHandle(NULL), NULL);
             GetConfigPath();
+            // 安装低级键盘钩子监听开关键，游戏/网页独占键盘时也能可靠开始/停止
+            g_hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandle(NULL), 0);
             LoadConfig();
 
-            // 注册键盘热键（ID 1）
+            // 注册键盘热键（ID 1，仅钩子安装失败时作为后备）
             RegisterHotKeyCtrl();
 
             if (!IsAdmin()) {
@@ -732,12 +866,27 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             break;
         }
-        case WM_HOTKEY: {
-            if (wParam == 1) {
-                if (g_bRunning) OnStop(); else OnStart();
-            } else if (wParam == 2) {
-                if (g_bMouseRunning) OnMouseStop(); else OnMouseStart();
+        case WM_APP_KEYBOARD_DONE: {
+            if (g_hThread) {
+                WaitForSingleObject(g_hThread, 1000);
+                CloseHandle(g_hThread);
+                g_hThread = NULL;
             }
+            EnableWindow(GetDlgItem(hwnd, ID_BTN_START), TRUE);
+            EnableWindow(GetDlgItem(hwnd, ID_BTN_STOP), FALSE);
+            break;
+        }
+        case WM_APP_TOGGLE_KEYBOARD:
+            ToggleKeyboard();
+            break;
+        case WM_APP_TOGGLE_MOUSE:
+            ToggleMouse();
+            break;
+        case WM_HOTKEY: {
+            // 忽略模拟按键自己触发的热键（序列里含开关键时会导致反复开始/停止）
+            if (g_dwInjectHotKeyTick != 0 && GetTickCount() - g_dwInjectHotKeyTick < 200) break;
+            if (wParam == 1) ToggleKeyboard();
+            else if (wParam == 2) ToggleMouse();
             break;
         }
         case WM_COMMAND:
@@ -797,7 +946,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             
         case WM_DESTROY:
             OnStop();
+            if (g_hThread) {
+                WaitForSingleObject(g_hThread, 2000);
+                CloseHandle(g_hThread);
+                g_hThread = NULL;
+            }
             OnMouseStop();
+            if (g_hKeyboardHook) {
+                UnhookWindowsHookEx(g_hKeyboardHook);
+                g_hKeyboardHook = NULL;
+            }
             UnregisterHotKeyCtrl();
             UnregisterHotKey(hwnd, 2);
             FreeKeyList();
